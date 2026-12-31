@@ -629,7 +629,13 @@ export async function prepareLaunch(
 
   const libraries = (json.libraries ?? []).filter((lib) => rulesAllow(lib.rules))
   const clientJar = path.join(PATHS.versions, resolved.baseId, `${resolved.baseId}.jar`)
-  if (!(await pathExists(clientJar))) {
+  // Современные Forge/NeoForge запускаются через BootstrapLauncher и подключают
+  // пропатченный клиент как модуль `minecraft`. Ванильный client.jar на classpath
+  // создаёт второй модуль (например, `_1._21._1`) с теми же пакетами и ломает JPMS.
+  const usesBootstrapLauncher = libraries.some((lib) =>
+    (lib.name ?? '').startsWith('cpw.mods:bootstraplauncher:')
+  )
+  if (!usesBootstrapLauncher && !(await pathExists(clientJar))) {
     throw new Error(
       t('Не найден client.jar для {version}. Пересоздайте сборку или проверьте установку.', {
         version: resolved.baseId
@@ -659,7 +665,7 @@ export async function prepareLaunch(
       )
     }
   })
-  classpathEntries.push(clientJar)
+  if (!usesBootstrapLauncher) classpathEntries.push(clientJar)
   const classpath = [...new Set(classpathEntries)].join(path.delimiter)
 
   if (json.assetIndex) {
