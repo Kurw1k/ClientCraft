@@ -18,6 +18,7 @@ Cross-platform Minecraft **client** launcher (Windows / Linux / macOS) built wit
 - **Console** (xterm.js) with ANSI colors: live stdout/stderr log of the game, scrollback preserved across instance switches.
 - **Real-time metrics** (CPU / RAM / uptime) with sparklines; process stop / force kill.
 - **Modrinth & CurseForge tabs**: search filtered by Minecraft version and loader; version picker with rollback to older files; installed mods list with enable/disable (`.jar` ↔ `.jar.disabled`), delete, source metadata, outdated highlight and “Update all”; release channels (release/beta/alpha) in app settings.
+- **Mod dependencies**: before installing or updating, ClientCraft resolves required dependencies (Modrinth and CurseForge, recursively) and offers to install them automatically. A warning dialog lists the missing dependencies and lets you decline, installing/updating only the mod itself.
 - **Per-instance settings**: name, notes, Java, memory, extra JVM args; open instance folder / `mods/` / `saves/`; safe delete with confirmation.
 - **Isolated data**:
   - Windows: `%APPDATA%/ClientCraft` (cache in `%LOCALAPPDATA%/ClientCraft/cache`)

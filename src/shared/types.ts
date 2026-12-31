@@ -182,6 +182,26 @@ export interface ModInstallInput {
   loader: LoaderType
   /** Конкретная версия файла; без него ставится самый свежий совместимый. */
   versionId?: string
+  /** Устанавливать ли обязательные зависимости (после согласия пользователя). */
+  withDependencies?: boolean
+}
+
+/** Зависимость мода, которую лаунчер предлагает доустановить. */
+export interface ModDependencyPlanItem {
+  source: ModSource
+  projectId: string
+  name: string
+  versionId: string
+  version: string
+  fileName: string
+}
+
+/** План установки/обновления: выбранный файл и недостающие обязательные зависимости. */
+export interface ModInstallPlan {
+  targetName: string
+  targetVersion: string
+  targetFileName: string
+  dependencies: ModDependencyPlanItem[]
 }
 
 export interface ModVersionsInput {

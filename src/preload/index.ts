@@ -56,9 +56,12 @@ const api: LauncherApi = {
   mods: {
     search: (params) => ipcRenderer.invoke('mods:search', params),
     versions: (input) => ipcRenderer.invoke('mods:versions', input),
+    plan: (input) => ipcRenderer.invoke('mods:plan', input),
+    planUpdate: (instanceId, filename) => ipcRenderer.invoke('mods:plan-update', instanceId, filename),
     install: (input) => ipcRenderer.invoke('mods:install', input),
     checkUpdates: (instanceId) => ipcRenderer.invoke('mods:check-updates', instanceId),
-    update: (instanceId, filename) => ipcRenderer.invoke('mods:update', instanceId, filename)
+    update: (instanceId, filename, withDependencies) =>
+      ipcRenderer.invoke('mods:update', instanceId, filename, withDependencies)
   },
   events: {
     onGameOutput: (cb) => subscribe('game:output', cb),

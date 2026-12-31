@@ -3,6 +3,7 @@ import { AlertTriangle, Download, History, Package, RefreshCw } from 'lucide-rea
 import type {
   InstalledMod,
   Instance,
+  ModInstallPlan,
   ModSource,
   ModVersionInfo,
   ModVersionsInput
@@ -11,6 +12,7 @@ import { cleanError } from '../../lib/errors'
 import { formatBytes, formatDate } from '../../lib/format'
 import { useLauncher } from '../../state/LauncherContext'
 import { Button, Modal, ProgressBar, Spinner } from '../ui'
+import { DependenciesModal } from './DependenciesModal'
 
 export function ModVersionsModal({
   instance,
@@ -31,6 +33,10 @@ export function ModVersionsModal({
   const [error, setError] = useState<string | null>(null)
   const [installing, setInstalling] = useState<string | null>(null)
   const [progress, setProgress] = useState<{ message: string; percent?: number } | null>(null)
+  const [pendingPlan, setPendingPlan] = useState<{
+    version: ModVersionInfo
+    plan: ModInstallPlan
+  } | null>(null)
 
   const load = useCallback(async (): Promise<void> => {
     setLoading(true)
@@ -63,7 +69,7 @@ export function ModVersionsModal({
     })
   }, [instance.id])
 
-  const install = async (version: ModVersionInfo): Promise<void> => {
+  const doInstall = async (version: ModVersionInfo, withDependencies: boolean): Promise<void> => {
     setInstalling(version.id)
     setProgress({ message: t('Подготовка «{name}»…', { name: project.name }) })
     try {
@@ -74,7 +80,8 @@ export function ModVersionsModal({
         name: project.name,
         gameVersion: instance.mcVersion,
         loader: instance.loader,
-        versionId: version.id
+        versionId: version.id,
+        withDependencies
       })
       notify(
         t('«{name}» установлен: {file}', { name: project.name, file: entry.filename }),
@@ -90,9 +97,37 @@ export function ModVersionsModal({
     }
   }
 
+  const install = async (version: ModVersionInfo): Promise<void> => {
+    setInstalling(version.id)
+    setProgress({ message: t('Проверка зависимостей…') })
+    try {
+      const plan = await window.api.mods.plan({
+        instanceId: instance.id,
+        source: project.source,
+        projectId: project.id,
+        name: project.name,
+        gameVersion: instance.mcVersion,
+        loader: instance.loader,
+        versionId: version.id
+      })
+      if (plan.dependencies.length > 0) {
+        setInstalling(null)
+        setProgress(null)
+        setPendingPlan({ version, plan })
+        return
+      }
+      await doInstall(version, false)
+    } catch (caught) {
+      notify(cleanError(caught), 'error')
+      setInstalling(null)
+      setProgress(null)
+    }
+  }
+
   const installedVersion = installed.find((entry) => entry.source === project.source)
 
   return (
+    <>
     <Modal
       open
       onClose={onClose}
@@ -221,5 +256,26 @@ export function ModVersionsModal({
         )}
       </div>
     </Modal>
+
+    {pendingPlan ? (
+      <DependenciesModal
+        open
+        action="install"
+        targetName={project.name}
+        dependencies={pendingPlan.plan.dependencies}
+        onClose={() => setPendingPlan(null)}
+        onDecline={() => {
+          const pending = pendingPlan
+          setPendingPlan(null)
+          void doInstall(pending.version, false)
+        }}
+        onAccept={() => {
+          const pending = pendingPlan
+          setPendingPlan(null)
+          void doInstall(pending.version, true)
+        }}
+      />
+    ) : null}
+    </>
   )
 }

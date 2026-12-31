@@ -9,11 +9,18 @@ import {
   Search,
   Trash2
 } from 'lucide-react'
-import type { InstalledMod, Instance, ModSearchResult, ModSource } from '@shared/types'
+import type {
+  InstalledMod,
+  Instance,
+  ModInstallPlan,
+  ModSearchResult,
+  ModSource
+} from '@shared/types'
 import { cleanError } from '../../lib/errors'
 import { formatNumber } from '../../lib/format'
 import { useLauncher } from '../../state/LauncherContext'
 import { Button, ProgressBar, Segmented, Spinner } from '../ui'
+import { DependenciesModal } from '../modals/DependenciesModal'
 import { ModVersionsModal } from '../modals/ModVersionsModal'
 
 export function ModsTab({
@@ -35,6 +42,10 @@ export function ModsTab({
   const [installed, setInstalled] = useState<InstalledMod[]>([])
   const [progress, setProgress] = useState<{ message: string; percent?: number } | null>(null)
   const [versionsFor, setVersionsFor] = useState<ModSearchResult | null>(null)
+  const [pendingPlan, setPendingPlan] = useState<{
+    result: ModSearchResult
+    plan: ModInstallPlan
+  } | null>(null)
   const requestRef = useRef(0)
 
   const loadInstalled = useCallback(async (): Promise<void> => {
@@ -116,7 +127,10 @@ export function ModsTab({
   const installedFor = (result: ModSearchResult): InstalledMod[] =>
     installedProjects.get(`${result.source}:${result.id}`) ?? []
 
-  const install = async (result: ModSearchResult): Promise<void> => {
+  const doInstall = async (
+    result: ModSearchResult,
+    withDependencies: boolean
+  ): Promise<void> => {
     setInstalling(result.id)
     setProgress({ message: t('Подготовка «{name}»…', { name: result.name }) })
     try {
@@ -126,13 +140,40 @@ export function ModsTab({
         projectId: result.id,
         name: result.name,
         gameVersion: instance.mcVersion,
-        loader: instance.loader
+        loader: instance.loader,
+        withDependencies
       })
       notify(t('«{name}» установлен: {file}', { name: result.name, file: entry.filename }), 'success')
       await loadInstalled()
     } catch (error) {
       notify(cleanError(error), 'error')
     } finally {
+      setInstalling(null)
+      setProgress(null)
+    }
+  }
+
+  const install = async (result: ModSearchResult): Promise<void> => {
+    setInstalling(result.id)
+    setProgress({ message: t('Проверка зависимостей…') })
+    try {
+      const plan = await window.api.mods.plan({
+        instanceId: instance.id,
+        source: result.source,
+        projectId: result.id,
+        name: result.name,
+        gameVersion: instance.mcVersion,
+        loader: instance.loader
+      })
+      if (plan.dependencies.length > 0) {
+        setInstalling(null)
+        setProgress(null)
+        setPendingPlan({ result, plan })
+        return
+      }
+      await doInstall(result, false)
+    } catch (error) {
+      notify(cleanError(error), 'error')
       setInstalling(null)
       setProgress(null)
     }
@@ -354,6 +395,26 @@ export function ModsTab({
           installed={installedFor(versionsFor)}
           onClose={() => setVersionsFor(null)}
           onInstalled={loadInstalled}
+        />
+      ) : null}
+
+      {pendingPlan ? (
+        <DependenciesModal
+          open
+          action="install"
+          targetName={pendingPlan.result.name}
+          dependencies={pendingPlan.plan.dependencies}
+          onClose={() => setPendingPlan(null)}
+          onDecline={() => {
+            const pending = pendingPlan
+            setPendingPlan(null)
+            void doInstall(pending.result, false)
+          }}
+          onAccept={() => {
+            const pending = pendingPlan
+            setPendingPlan(null)
+            void doInstall(pending.result, true)
+          }}
         />
       ) : null}
     </div>

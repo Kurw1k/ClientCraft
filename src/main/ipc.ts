@@ -45,7 +45,15 @@ import {
   stopAndWait,
   stopInstance
 } from './process-manager'
-import { checkModUpdates, installMod, listModVersions, searchMods, updateMod } from './mods'
+import {
+  checkModUpdates,
+  installMod,
+  listModVersions,
+  planModInstall,
+  planModUpdate,
+  searchMods,
+  updateMod
+} from './mods'
 import { broadcast } from './events'
 
 function notifyInstancesChanged(): void {
@@ -165,9 +173,15 @@ export function registerIpcHandlers(): void {
     const settings = getSettings()
     return listModVersions({ ...input, releaseChannels: settings.releaseChannels })
   })
+  ipcMain.handle('mods:plan', (_event, input: ModInstallInput) => planModInstall(input))
+  ipcMain.handle('mods:plan-update', (_event, instanceId: string, filename: string) =>
+    planModUpdate(instanceId, filename)
+  )
   ipcMain.handle('mods:install', (_event, input: ModInstallInput) => installMod(input))
   ipcMain.handle('mods:check-updates', (_event, instanceId: string) => checkModUpdates(instanceId))
-  ipcMain.handle('mods:update', (_event, instanceId: string, filename: string) =>
-    updateMod(instanceId, filename)
+  ipcMain.handle(
+    'mods:update',
+    (_event, instanceId: string, filename: string, withDependencies?: boolean) =>
+      updateMod(instanceId, filename, Boolean(withDependencies))
   )
 }

@@ -14,6 +14,7 @@ import type {
   LoaderType,
   MetricsSnapshot,
   ModInstallInput,
+  ModInstallPlan,
   ModSearchParams,
   ModSearchResult,
   ModUpdateStatus,
@@ -67,9 +68,11 @@ export interface LauncherApi {
   mods: {
     search(params: ModSearchParams): Promise<ModSearchResult[]>
     versions(input: ModVersionsInput): Promise<ModVersionInfo[]>
+    plan(input: ModInstallInput): Promise<ModInstallPlan>
+    planUpdate(instanceId: string, filename: string): Promise<ModInstallPlan>
     install(input: ModInstallInput): Promise<InstalledMod>
     checkUpdates(instanceId: string): Promise<ModUpdateStatus[]>
-    update(instanceId: string, filename: string): Promise<InstalledMod>
+    update(instanceId: string, filename: string, withDependencies?: boolean): Promise<InstalledMod>
   }
   events: {
     onGameOutput(cb: (event: GameOutputEvent) => void): () => void

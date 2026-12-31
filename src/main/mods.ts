@@ -1,9 +1,12 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import type {
+  Instance,
   InstalledMod,
   LoaderType,
+  ModDependencyPlanItem,
   ModInstallInput,
+  ModInstallPlan,
   ModSearchParams,
   ModSearchResult,
   ModUpdateStatus,
@@ -44,6 +47,13 @@ interface ModrinthSearchResponse {
   hits: ModrinthHit[]
 }
 
+interface ModrinthDependency {
+  version_id?: string | null
+  project_id?: string | null
+  file_name?: string | null
+  dependency_type?: 'required' | 'optional' | 'incompatible' | 'embedded' | string
+}
+
 interface ModrinthVersion {
   id: string
   project_id?: string
@@ -54,6 +64,7 @@ interface ModrinthVersion {
   loaders?: string[]
   files: Array<{ url: string; filename: string; primary: boolean; size: number }>
   version_type?: 'release' | 'beta' | 'alpha'
+  dependencies?: ModrinthDependency[]
 }
 
 interface CurseForgeMod {
@@ -71,6 +82,11 @@ interface CurseForgeSearchResponse {
   data: CurseForgeMod[]
 }
 
+interface CurseForgeDependency {
+  modId: number
+  relationType: number
+}
+
 interface CurseForgeFile {
   id: number
   fileName: string
@@ -80,6 +96,7 @@ interface CurseForgeFile {
   fileLength: number
   gameVersions: string[]
   releaseType?: number
+  dependencies?: CurseForgeDependency[]
 }
 
 interface CurseForgeFilesResponse {
@@ -174,11 +191,23 @@ function isHttpUrl(value: string): boolean {
   }
 }
 
+interface ResolvedDependencyRef {
+  source: 'modrinth' | 'curseforge'
+  projectId?: string
+  versionId?: string
+}
+
 interface ResolvedModFile {
   url: string
   filename: string
   versionId: string
   version: string
+  source: 'modrinth' | 'curseforge'
+  projectId: string
+  name?: string
+  loaders?: string[]
+  gameVersions?: string[]
+  requiredDeps: ResolvedDependencyRef[]
 }
 
 interface ModMetaInput {
@@ -187,6 +216,24 @@ interface ModMetaInput {
   versionId?: string
   version?: string
   name?: string
+}
+
+function modrinthRequiredDeps(version: ModrinthVersion): ResolvedDependencyRef[] {
+  return (version.dependencies ?? [])
+    .filter((dep) => dep.dependency_type === 'required')
+    .map((dep) => ({
+      source: 'modrinth' as const,
+      projectId: dep.project_id ?? undefined,
+      versionId: dep.version_id ?? undefined
+    }))
+    .filter((dep) => Boolean(dep.projectId || dep.versionId))
+}
+
+/** CurseForge relationType 3 = RequiredDependency. */
+function curseForgeRequiredDeps(file: CurseForgeFile): ResolvedDependencyRef[] {
+  return (file.dependencies ?? [])
+    .filter((dep) => dep.relationType === 3)
+    .map((dep) => ({ source: 'curseforge' as const, projectId: String(dep.modId) }))
 }
 
 async function resolveModrinthFile(
@@ -229,7 +276,12 @@ async function resolveModrinthFile(
     url: file.url,
     filename: file.filename,
     versionId: chosen.id,
-    version: chosen.version_number || chosen.name || file.filename
+    version: chosen.version_number || chosen.name || file.filename,
+    source: 'modrinth',
+    projectId,
+    loaders: chosen.loaders ?? [],
+    gameVersions: chosen.game_versions ?? [],
+    requiredDeps: modrinthRequiredDeps(chosen)
   }
 }
 
@@ -269,7 +321,10 @@ async function resolveCurseForgeFile(
     url: file.downloadUrl as string,
     filename: file.fileName,
     versionId: String(file.id),
-    version: file.displayName || file.fileName
+    version: file.displayName || file.fileName,
+    source: 'curseforge',
+    projectId,
+    requiredDeps: curseForgeRequiredDeps(file)
   }
 }
 
@@ -289,7 +344,12 @@ async function resolveModrinthVersionFile(
     url: file.url,
     filename: file.filename,
     versionId: version.id,
-    version: version.version_number || version.name || file.filename
+    version: version.version_number || version.name || file.filename,
+    source: 'modrinth',
+    projectId,
+    loaders: version.loaders ?? [],
+    gameVersions: version.game_versions ?? [],
+    requiredDeps: modrinthRequiredDeps(version)
   }
 }
 
@@ -314,8 +374,239 @@ async function resolveCurseForgeVersionFile(
     url: file.downloadUrl,
     filename: file.fileName,
     versionId: String(file.id),
-    version: file.displayName || file.fileName
+    version: file.displayName || file.fileName,
+    source: 'curseforge',
+    projectId,
+    requiredDeps: curseForgeRequiredDeps(file)
   }
+}
+
+const projectNameCache = new Map<string, string | undefined>()
+
+async function fetchProjectName(
+  source: 'modrinth' | 'curseforge',
+  projectId: string
+): Promise<string | undefined> {
+  const key = `${source}:${projectId}`
+  if (projectNameCache.has(key)) return projectNameCache.get(key)
+  let name: string | undefined
+  try {
+    if (source === 'modrinth') {
+      const data = await fetchJson<{ title?: string }>(
+        `${MODRINTH_API}/project/${encodeURIComponent(projectId)}`
+      )
+      name = data.title || undefined
+    } else {
+      const apiKey = curseForgeKey()
+      const response = await fetchJson<{ data?: { name?: string } }>(
+        `${CURSEFORGE_API}/mods/${encodeURIComponent(projectId)}`,
+        { headers: { 'x-api-key': apiKey } }
+      )
+      name = response.data?.name || undefined
+    }
+  } catch {
+    name = undefined
+  }
+  projectNameCache.set(key, name)
+  return name
+}
+
+interface ResolvedDependency {
+  resolved: ResolvedModFile
+  name: string
+}
+
+const MAX_DEPENDENCIES = 60
+
+/**
+ * Рекурсивно собирает недостающие обязательные зависимости для файла.
+ * Уже установленные проекты и необязательные/встроенные зависимости пропускаются.
+ */
+async function resolveDependencies(
+  instance: Instance,
+  target: ResolvedModFile,
+  loader: LoaderType,
+  gameVersion: string
+): Promise<ResolvedDependency[]> {
+  const metadata = await readModMetadata(instance.id)
+  const installed = new Set(
+    metadata
+      .filter((entry) => entry.source !== 'manual' && Boolean(entry.projectId))
+      .map((entry) => `${entry.source}:${entry.projectId}`)
+  )
+  const seen = new Set<string>()
+  if (target.projectId) seen.add(`${target.source}:${target.projectId}`)
+
+  const queue: ResolvedDependencyRef[] = [...target.requiredDeps]
+  const result: ResolvedDependency[] = []
+
+  while (queue.length > 0 && result.length < MAX_DEPENDENCIES) {
+    const ref = queue.shift() as ResolvedDependencyRef
+    let projectId = ref.projectId
+
+    if (ref.source === 'modrinth' && !projectId && ref.versionId) {
+      try {
+        const version = await fetchJson<ModrinthVersion>(
+          `${MODRINTH_API}/version/${encodeURIComponent(ref.versionId)}`
+        )
+        projectId = version.project_id
+      } catch {
+        // Not resolvable — skip this dependency.
+      }
+    }
+    if (!projectId) continue
+
+    const key = `${ref.source}:${projectId}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    if (installed.has(key)) continue
+
+    let resolved: ResolvedModFile
+    try {
+      if (ref.source === 'modrinth') {
+        let chosen: ResolvedModFile | null = null
+        if (ref.versionId) {
+          try {
+            const candidate = await resolveModrinthVersionFile(projectId, ref.versionId)
+            if (
+              versionCompatible(
+                loader,
+                candidate.loaders ?? [],
+                candidate.gameVersions ?? [],
+                gameVersion
+              )
+            ) {
+              chosen = candidate
+            }
+          } catch {
+            // Fall back to the latest compatible file below.
+          }
+        }
+        if (!chosen) {
+          const projectName = await fetchProjectName('modrinth', projectId)
+          chosen = await resolveModrinthFile(loader, gameVersion, projectId, projectName ?? projectId)
+        }
+        resolved = chosen
+      } else {
+        resolved = await resolveCurseForgeFile(loader, gameVersion, projectId)
+      }
+    } catch (error) {
+      throw new Error(
+        t('Не удалось разрешить зависимость {id}: {error}', {
+          id: projectId,
+          error: (error as Error).message
+        })
+      )
+    }
+
+    const name = (await fetchProjectName(resolved.source, resolved.projectId)) ?? resolved.filename
+    resolved.name = name
+    result.push({ resolved, name })
+    queue.push(...resolved.requiredDeps)
+  }
+
+  return result
+}
+
+async function resolveTargetFile(input: ModInstallInput): Promise<ResolvedModFile> {
+  const resolved =
+    input.source === 'modrinth'
+      ? input.versionId
+        ? await resolveModrinthVersionFile(input.projectId, input.versionId)
+        : await resolveModrinthFile(input.loader, input.gameVersion, input.projectId, input.name)
+      : input.versionId
+        ? await resolveCurseForgeVersionFile(input.projectId, input.versionId)
+        : await resolveCurseForgeFile(input.loader, input.gameVersion, input.projectId)
+  return { ...resolved, name: input.name }
+}
+
+function buildPlan(
+  targetName: string,
+  target: ResolvedModFile,
+  dependencies: ResolvedDependency[]
+): ModInstallPlan {
+  const items: ModDependencyPlanItem[] = dependencies.map(({ resolved, name }) => ({
+    source: resolved.source,
+    projectId: resolved.projectId,
+    name,
+    versionId: resolved.versionId,
+    version: resolved.version,
+    fileName: resolved.filename
+  }))
+  return {
+    targetName,
+    targetVersion: target.version,
+    targetFileName: target.filename,
+    dependencies: items
+  }
+}
+
+export async function planModInstall(input: ModInstallInput): Promise<ModInstallPlan> {
+  const instance = await readInstance(input.instanceId)
+  const target = await resolveTargetFile(input)
+  const dependencies = await resolveDependencies(instance, target, input.loader, input.gameVersion)
+  return buildPlan(input.name, target, dependencies)
+}
+
+async function downloadDependencies(instanceId: string, dependencies: ResolvedDependency[]): Promise<void> {
+  for (const dependency of dependencies) {
+    broadcast('progress', {
+      scope: 'mod',
+      message: t('Установка зависимости: {name}…', { name: dependency.name }),
+      instanceId
+    })
+    const { resolved } = dependency
+    await downloadMod(resolved.url, resolved.filename, instanceId, {
+      source: resolved.source,
+      projectId: resolved.projectId,
+      versionId: resolved.versionId,
+      version: resolved.version,
+      name: dependency.name
+    })
+  }
+}
+
+async function resolveUpdateTarget(
+  instance: Instance,
+  entry: { source: 'modrinth' | 'curseforge' | 'manual'; projectId?: string; name?: string; filename: string }
+): Promise<ResolvedModFile> {
+  if (!entry.projectId || entry.source === 'manual') {
+    throw new Error(
+      t('NO_SOURCE:Для этого файла нет данных об источнике — обновите его вручную')
+    )
+  }
+  const resolved =
+    entry.source === 'curseforge'
+      ? await resolveCurseForgeFile(instance.loader, instance.mcVersion, entry.projectId)
+      : await resolveModrinthFile(
+          instance.loader,
+          instance.mcVersion,
+          entry.projectId,
+          entry.name || entry.filename
+        )
+  return { ...resolved, name: entry.name ?? resolved.name ?? entry.filename }
+}
+
+export async function planModUpdate(instanceId: string, filename: string): Promise<ModInstallPlan> {
+  const instance = await readInstance(instanceId)
+  const base = baseModFilename(filename)
+  const metadata = await readModMetadata(instanceId)
+  const entry = metadata.find(
+    (candidate) => candidate.filename.toLowerCase() === base.toLowerCase()
+  )
+  if (!entry?.projectId || entry.source === 'manual') {
+    throw new Error(
+      t('NO_SOURCE:Для этого файла нет данных об источнике — обновите его вручную')
+    )
+  }
+  const target = await resolveUpdateTarget(instance, entry)
+  const dependencies = await resolveDependencies(
+    instance,
+    target,
+    instance.loader,
+    instance.mcVersion
+  )
+  return buildPlan(entry.name ?? base, target, dependencies)
 }
 
 /** Полный список файлов проекта: нужен для выбора и отката на старые версии. */
@@ -535,18 +826,15 @@ async function removeReplacedProjectFiles(
 }
 
 export async function installMod(input: ModInstallInput): Promise<InstalledMod> {
+  const instance = await readInstance(input.instanceId)
   const previousFiles = input.versionId
     ? await projectFileNames(input.instanceId, input.source, input.projectId)
     : []
 
-  const resolved =
-    input.source === 'modrinth'
-      ? input.versionId
-        ? await resolveModrinthVersionFile(input.projectId, input.versionId)
-        : await resolveModrinthFile(input.loader, input.gameVersion, input.projectId, input.name)
-      : input.versionId
-        ? await resolveCurseForgeVersionFile(input.projectId, input.versionId)
-        : await resolveCurseForgeFile(input.loader, input.gameVersion, input.projectId)
+  const resolved = await resolveTargetFile(input)
+  const dependencies = input.withDependencies
+    ? await resolveDependencies(instance, resolved, input.loader, input.gameVersion)
+    : []
 
   const installed = await downloadMod(resolved.url, resolved.filename, input.instanceId, {
     source: input.source,
@@ -559,6 +847,8 @@ export async function installMod(input: ModInstallInput): Promise<InstalledMod> 
   if (previousFiles.length) {
     await removeReplacedProjectFiles(input.instanceId, previousFiles, installed.filename)
   }
+
+  await downloadDependencies(input.instanceId, dependencies)
 
   return installed
 }
@@ -625,7 +915,11 @@ export async function checkModUpdates(instanceId: string): Promise<ModUpdateStat
   return results.filter((entry): entry is ModUpdateStatus => entry !== null)
 }
 
-export async function updateMod(instanceId: string, filename: string): Promise<InstalledMod> {
+export async function updateMod(
+  instanceId: string,
+  filename: string,
+  withDependencies = false
+): Promise<InstalledMod> {
   const instance = await readInstance(instanceId)
   const base = baseModFilename(filename)
   const metadata = await readModMetadata(instanceId)
@@ -638,15 +932,10 @@ export async function updateMod(instanceId: string, filename: string): Promise<I
     )
   }
 
-  const resolved =
-    entry.source === 'curseforge'
-      ? await resolveCurseForgeFile(instance.loader, instance.mcVersion, entry.projectId)
-      : await resolveModrinthFile(
-          instance.loader,
-          instance.mcVersion,
-          entry.projectId,
-          entry.name || entry.filename
-        )
+  const resolved = await resolveUpdateTarget(instance, entry)
+  const dependencies = withDependencies
+    ? await resolveDependencies(instance, resolved, instance.loader, instance.mcVersion)
+    : []
 
   const updated = await downloadMod(resolved.url, resolved.filename, instanceId, {
     source: entry.source,
@@ -661,6 +950,8 @@ export async function updateMod(instanceId: string, filename: string): Promise<I
       .rm(path.join(modsFolder(instanceId), filename), { force: true })
       .catch(() => undefined)
   }
+
+  await downloadDependencies(instanceId, dependencies)
 
   return updated
 }

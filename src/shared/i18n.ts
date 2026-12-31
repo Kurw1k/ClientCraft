@@ -1087,6 +1087,26 @@ const EN_EXTRA: Record<string, string> = {
     'Settings, accounts, versions, libraries, assets and instances are stored in the data folder.',
   'Открыть папку данных': 'Open data folder',
   'Настройки сохранены': 'Settings saved',
+  'Проверка зависимостей…': 'Checking dependencies…',
+  'Зависимости модов': 'Mod dependencies',
+  'Для «{name}» требуются дополнительные моды.': '"{name}" requires additional mods.',
+  'Для обновления «{name}» требуются дополнительные моды.':
+    'Updating "{name}" requires additional mods.',
+  'Для обновления выбранных модов требуются дополнительные моды.':
+    'Updating the selected mods requires additional mods.',
+  'ClientCraft может установить обязательные зависимости автоматически. Вы вправе отказаться — тогда будет установлен только сам мод, и он может не запуститься.':
+    'ClientCraft can install required dependencies automatically. You may decline — only the mod itself will then be installed, and it may not launch.',
+  'Установить зависимости ({count})': 'Install dependencies ({count})',
+  'Установить без зависимостей': 'Install without dependencies',
+  'Обновить с зависимостями ({count})': 'Update with dependencies ({count})',
+  'Обновить все с зависимостями ({count})': 'Update all with dependencies ({count})',
+  'Обновить без зависимостей': 'Update without dependencies',
+  'Уже установленные зависимости в список не попадают.':
+    'Already installed dependencies are not listed.',
+  'Установка зависимости: {name}…': 'Installing dependency: {name}…',
+  'Не удалось разрешить зависимость {id}: {error}':
+    'Failed to resolve dependency {id}: {error}',
+  '{count} модов': '{count} mods',
   'Неизвестно': 'Unknown',
   'Неизвестная ошибка': 'Unknown error'
 }

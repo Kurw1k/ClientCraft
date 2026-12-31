@@ -12,6 +12,8 @@ import {
 import type {
   InstalledMod,
   Instance,
+  ModDependencyPlanItem,
+  ModInstallPlan,
   ModSource,
   ModUpdateStatus
 } from '@shared/types'
@@ -19,6 +21,7 @@ import { cleanError } from '../../lib/errors'
 import { formatBytes, formatDate } from '../../lib/format'
 import { useLauncher } from '../../state/LauncherContext'
 import { Button, Spinner, Toggle } from '../ui'
+import { DependenciesModal } from '../modals/DependenciesModal'
 import { ModVersionsModal } from '../modals/ModVersionsModal'
 
 export function InstalledModsTab({
@@ -35,8 +38,13 @@ export function InstalledModsTab({
   const [updates, setUpdates] = useState<Record<string, ModUpdateStatus>>({})
   const [checking, setChecking] = useState(false)
   const [updating, setUpdating] = useState<string | null>(null)
+  const [planning, setPlanning] = useState(false)
   const [busy, setBusy] = useState<string | null>(null)
   const [versionsFor, setVersionsFor] = useState<InstalledMod | null>(null)
+  const [pendingUpdate, setPendingUpdate] = useState<{
+    mods: InstalledMod[]
+    plan: ModInstallPlan
+  } | null>(null)
 
   const load = useCallback(async (): Promise<void> => {
     setLoading(true)
@@ -75,28 +83,77 @@ export function InstalledModsTab({
     [mods, updates]
   )
 
-  const updateOne = async (mod: InstalledMod): Promise<void> => {
-    setUpdating(mod.filename)
+  const performUpdate = async (
+    targets: InstalledMod[],
+    withDependencies: boolean
+  ): Promise<void> => {
+    for (const mod of targets) {
+      setUpdating(mod.filename)
+      try {
+        const entry = await window.api.mods.update(instance.id, mod.filename, withDependencies)
+        notify(t('Мод обновлён: {file}', { file: entry.filename }), 'success')
+        setUpdates((previous) => {
+          const next = { ...previous }
+          delete next[mod.filename]
+          return next
+        })
+      } catch (caught) {
+        notify(cleanError(caught), 'error')
+      }
+    }
+    setUpdating(null)
+    await load()
+  }
+
+  const requestUpdate = async (targets: InstalledMod[]): Promise<void> => {
+    if (targets.length === 0 || planning || updating !== null) return
+    setPlanning(true)
     try {
-      const entry = await window.api.mods.update(instance.id, mod.filename)
-      notify(t('Мод обновлён: {file}', { file: entry.filename }), 'success')
-      await load()
-      setUpdates((previous) => {
-        const next = { ...previous }
-        delete next[mod.filename]
-        return next
-      })
+      const plans = await Promise.all(
+        targets.map(async (mod) => ({
+          mod,
+          plan: await window.api.mods.planUpdate(instance.id, mod.filename)
+        }))
+      )
+      const dependencyMap = new Map<string, ModDependencyPlanItem>()
+      for (const entry of plans) {
+        for (const dependency of entry.plan.dependencies) {
+          dependencyMap.set(`${dependency.source}:${dependency.projectId}`, dependency)
+        }
+      }
+      const dependencies = [...dependencyMap.values()]
+      if (dependencies.length > 0) {
+        const targetName =
+          targets.length === 1
+            ? (targets[0].name ?? targets[0].filename)
+            : t('{count} модов', { count: targets.length })
+        setPendingUpdate({
+          mods: targets,
+          plan: {
+            targetName,
+            targetVersion:
+              targets.length === 1 ? (plans[0]?.plan.targetVersion ?? '') : '',
+            targetFileName:
+              targets.length === 1 ? (plans[0]?.plan.targetFileName ?? '') : '',
+            dependencies
+          }
+        })
+        return
+      }
+      await performUpdate(targets, false)
     } catch (caught) {
       notify(cleanError(caught), 'error')
     } finally {
-      setUpdating(null)
+      setPlanning(false)
     }
   }
 
+  const updateOne = async (mod: InstalledMod): Promise<void> => {
+    await requestUpdate([mod])
+  }
+
   const updateAll = async (): Promise<void> => {
-    for (const mod of outdated) {
-      await updateOne(mod)
-    }
+    await requestUpdate(outdated)
   }
 
   const toggle = async (mod: InstalledMod): Promise<void> => {
@@ -147,11 +204,11 @@ export function InstalledModsTab({
             <Button
               variant="primary"
               size="sm"
-              loading={updating !== null}
-              disabled={updating !== null || busy !== null}
+              loading={updating !== null || planning}
+              disabled={updating !== null || planning || busy !== null}
               onClick={() => void updateAll()}
             >
-              {updating === null ? <ArrowUpCircle className="h-3.5 w-3.5" /> : null}
+              {updating === null && !planning ? <ArrowUpCircle className="h-3.5 w-3.5" /> : null}
               {t('Обновить все · {count}', { count: outdated.length })}
             </Button>
           ) : null}
@@ -198,7 +255,7 @@ export function InstalledModsTab({
             const status = updates[mod.filename]
             const outdatedMod = Boolean(status?.updateAvailable)
             const isUpdating = updating === mod.filename
-            const isBusy = busy === mod.filename || isUpdating
+            const isBusy = busy === mod.filename || isUpdating || planning
             return (
               <div
                 key={mod.filename}
@@ -309,6 +366,26 @@ export function InstalledModsTab({
           )}
           onClose={() => setVersionsFor(null)}
           onInstalled={load}
+        />
+      ) : null}
+
+      {pendingUpdate ? (
+        <DependenciesModal
+          open
+          action={pendingUpdate.mods.length > 1 ? 'update-all' : 'update'}
+          targetName={pendingUpdate.plan.targetName}
+          dependencies={pendingUpdate.plan.dependencies}
+          onClose={() => setPendingUpdate(null)}
+          onDecline={() => {
+            const pending = pendingUpdate
+            setPendingUpdate(null)
+            void performUpdate(pending.mods, false)
+          }}
+          onAccept={() => {
+            const pending = pendingUpdate
+            setPendingUpdate(null)
+            void performUpdate(pending.mods, true)
+          }}
         />
       ) : null}
     </div>

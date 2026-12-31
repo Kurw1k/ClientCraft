@@ -1,7 +1,7 @@
 {
   "name": "clientcraft-launcher",
   "productName": "ClientCraft",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "ClientCraft — cross-platform Minecraft client launcher",
   "main": "./out/main/index.js",
   "author": "Kurw1k",
