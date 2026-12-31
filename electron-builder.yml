@@ -1,0 +1,50 @@
+appId: com.clientcraft.launcher
+productName: ClientCraft
+copyright: Copyright © 2026 Kurw1k
+directories:
+  buildResources: build
+  output: release
+files:
+  - out/**/*
+  - package.json
+  - '!**/*.map'
+extraResources:
+  - from: icon.png
+    to: icon.png
+asarUnpack:
+  - resources/**
+win:
+  icon: icon.png
+  target:
+    - target: nsis
+      arch:
+        - x64
+  artifactName: ${productName}-${version}-setup.${ext}
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  shortcutName: ClientCraft
+linux:
+  icon: icon.png
+  target:
+    - AppImage
+    - deb
+    - tar.gz
+  category: Game
+  maintainer: Kurw1k
+  artifactName: ${productName}-${version}-${arch}.${ext}
+  desktop:
+    entry:
+      Name: ClientCraft
+      Comment: Minecraft client launcher
+      StartupWMClass: clientcraft-launcher
+mac:
+  category: Games
+  target:
+    - dmg
+    - zip
+  artifactName: ${productName}-${version}-${arch}.${ext}
+
+npmRebuild: false
